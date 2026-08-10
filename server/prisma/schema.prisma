@@ -1,0 +1,197 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+// ---------- Org / Employees ----------
+
+model Rank {
+  id        String     @id @default(cuid())
+  name      String     @unique // "Nhân viên", "Trưởng nhóm", "Quản lý", "Giám đốc"
+  level     Int        @unique // higher = more senior
+  employees Employee[]
+}
+
+model Employee {
+  id            String    @id @default(cuid())
+  code          String    @unique
+  name          String
+  email         String    @unique
+  passwordHash  String
+  phone         String?
+  dob           DateTime?
+  gender        String?
+  maritalStatus String?
+  title         String?
+  department    String?
+  status        String    @default("active") // active | resigned
+  rankId        String?
+  rank          Rank?     @relation(fields: [rankId], references: [id])
+  managerId     String?
+  manager       Employee? @relation("EmployeeManager", fields: [managerId], references: [id])
+  reports       Employee[] @relation("EmployeeManager")
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+  deletedAt     DateTime? // soft delete
+
+  attendanceRecords AttendanceRecord[]
+  requests          FormRequest[]      @relation("RequesterRequests")
+  approvalSteps     ApprovalStep[]
+  salaryRecords     SalaryRecord[]
+  permissions       EmployeePermission[] @relation("EmployeePermissions")
+  grantedPermissions EmployeePermission[] @relation("PermissionGrantedBy")
+}
+
+// ---------- Auth / Permissions ----------
+
+// Fixed catalog of grantable permissions (one row per feature-level
+// capability). Seeded once; admins assign these to employees rather than
+// defining new ones, since each key is wired to real guards in code.
+model Permission {
+  id    String @id @default(cuid())
+  key   String @unique // e.g. "employees.manage"
+  label String
+  group String // "Nhân sự" | "Đơn từ" | "Lương" | "Chấm công" | "Hệ thống"
+
+  grants EmployeePermission[]
+}
+
+model EmployeePermission {
+  id             String   @id @default(cuid())
+  employeeId     String
+  employee       Employee @relation("EmployeePermissions", fields: [employeeId], references: [id], onDelete: Cascade)
+  permissionKey  String
+  permission     Permission @relation(fields: [permissionKey], references: [key])
+  grantedById    String?
+  grantedBy      Employee? @relation("PermissionGrantedBy", fields: [grantedById], references: [id])
+  grantedAt      DateTime @default(now())
+
+  @@unique([employeeId, permissionKey])
+}
+
+// ---------- Attendance ----------
+
+model Shift {
+  id        String  @id @default(cuid())
+  name      String  @unique // "HC"
+  label     String  // "Hành chính"
+  startTime String  // "08:30"
+  endTime   String  // "17:30"
+
+  attendanceRecords AttendanceRecord[]
+}
+
+model AttendanceRecord {
+  id          String    @id @default(cuid())
+  employeeId  String
+  employee    Employee  @relation(fields: [employeeId], references: [id])
+  date        DateTime
+  checkIn     DateTime?
+  checkOut    DateTime?
+  shiftId     String?
+  shift       Shift?    @relation(fields: [shiftId], references: [id])
+  workedHours Float     @default(0)
+  workedDays  Float     @default(0)
+  status      String    @default("normal") // normal | off | leave | holiday
+  note        String?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  @@unique([employeeId, date])
+}
+
+// ---------- Dynamic forms & approval workflow ----------
+
+model FormType {
+  id           String          @id @default(cuid())
+  key          String          @unique // "leave", "overtime", ...
+  name         String          // "Đơn xin nghỉ"
+  fieldsSchema String          // JSON array of {key,label,type,required,options?}
+  active       Boolean         @default(true)
+  workflowId   String?
+  workflow     WorkflowConfig? @relation(fields: [workflowId], references: [id])
+  createdAt    DateTime        @default(now())
+  updatedAt    DateTime        @updatedAt
+
+  requests FormRequest[]
+}
+
+model WorkflowConfig {
+  id        String         @id @default(cuid())
+  name      String
+  createdAt DateTime       @default(now())
+  updatedAt DateTime       @updatedAt
+  steps     WorkflowStep[]
+  formTypes FormType[]
+}
+
+model WorkflowStep {
+  id           String         @id @default(cuid())
+  workflowId   String
+  workflow     WorkflowConfig @relation(fields: [workflowId], references: [id], onDelete: Cascade)
+  order        Int
+  approverType String         // "manager" | "rank" | "specific"
+  rankLevel    Int?
+  approverId   String?
+
+  @@unique([workflowId, order])
+}
+
+model FormRequest {
+  id          String   @id @default(cuid())
+  formTypeId  String
+  formType    FormType @relation(fields: [formTypeId], references: [id])
+  requesterId String
+  requester   Employee @relation("RequesterRequests", fields: [requesterId], references: [id])
+  data        String   // JSON payload matching formType.fieldsSchema
+  status      String   @default("pending") // pending | approved | rejected | cancelled
+  currentStep Int      @default(0)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  approvalSteps ApprovalStep[]
+}
+
+model ApprovalStep {
+  id         String    @id @default(cuid())
+  requestId  String
+  request    FormRequest @relation(fields: [requestId], references: [id], onDelete: Cascade)
+  order      Int
+  approverId String?
+  approver   Employee? @relation(fields: [approverId], references: [id])
+  decision   String    @default("pending") // pending | approved | rejected
+  comment    String?
+  decidedAt  DateTime?
+
+  @@unique([requestId, order])
+}
+
+// ---------- Salary ----------
+
+model SalaryImportBatch {
+  id         String   @id @default(cuid())
+  month      String   // "2026-08"
+  fileName   String?
+  importedAt DateTime @default(now())
+
+  records SalaryRecord[]
+}
+
+model SalaryRecord {
+  id          String            @id @default(cuid())
+  batchId     String
+  batch       SalaryImportBatch @relation(fields: [batchId], references: [id], onDelete: Cascade)
+  employeeId  String
+  employee    Employee          @relation(fields: [employeeId], references: [id])
+  month       String            // "2026-08"
+  baseSalary  Float             @default(0)
+  allowances  String            // JSON map { "Ăn trưa": 700000, ... }
+  totalAmount Float             @default(0)
+  paidAt      DateTime?
+
+  @@unique([employeeId, month])
+}

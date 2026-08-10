@@ -1,0 +1,19 @@
+node_modules/
+dist/
+server/dist/
+
+# secrets / env
+.env
+.env.*
+server/.env
+
+# local sqlite database (demo data, regenerate via `npm run seed`)
+server/prisma/dev.db
+server/prisma/dev.db-journal
+
+# editor / OS
+.DS_Store
+*.log
+
+# local tool config
+.claude/settings.local.json
